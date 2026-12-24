@@ -121,8 +121,8 @@ If there are zero Blockers, the reviewer outputs `LGTM`.
    - **Verification**: exact command run and result
    - **Local review outcome**: round count, Blockers fixed (if any), final `LGTM` status
 2. When opening a Pull Request on a repo with `.github/workflows/ai-pr-review.yml`:
-   - GitHub Actions runs an independent second-pass cross-model review (`REVIEW_API_KEY` if
-     configured, otherwise free GitHub Models via `GITHUB_TOKEN`), updates a single PR
-     comment, and blocks merge on Blockers until fixed and pushed.
+   - GitHub Actions runs an independent second-pass cross-model review (using `REVIEW_API_KEY`
+     or `GEMINI_API_KEY` from repo Secrets), updates a single PR comment, and blocks merge on
+     Blockers until fixed and pushed.
    - If the PR review reports new Blockers, fix them locally, re-run `verify`, and push to
      the PR branch so both `Verify` and `AI PR Review` turn green before merging.

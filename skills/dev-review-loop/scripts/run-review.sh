@@ -28,7 +28,7 @@ Usage: run-review.sh [OPTIONS]
 Run an independent adversarial code & test review using an external CLI or API model.
 
 Options:
-  -b, --backend <name>     Backend: auto, claude, codex, gemini, api, github-models
+  -b, --backend <name>     Backend: auto, claude, codex, gemini, api, gemini-api
                            (default: $REVIEW_BACKEND or auto)
       --base-ref <ref>     Review git diff against <ref>...HEAD (for PR / branch review).
                            When omitted, reviews unstaged + staged + untracked local changes.
@@ -36,8 +36,7 @@ Options:
   -c, --checklist <file>   Path to review checklist (default: <repo>/.ai/review-checklist.md
                            or bundled references/review-checklist.md)
   -o, --output <file>      Also write the review markdown output to <file>
-      --max-diff-bytes <N> Max bytes of diff/untracked content to send
-                           (default: 20000 for github-models, 60000 otherwise)
+      --max-diff-bytes <N> Max bytes of diff/untracked content to send (default: 60000)
       --fail-on-blocker    Exit with code 4 if the verdict is not LGTM
       --dry-run            Resolve backend and print payload summary without calling a model
   -h, --help               Show this help message
@@ -48,10 +47,10 @@ Environment variables:
   REVIEW_API_KEY           Bearer API key for OpenAI-compatible API backend
   REVIEW_API_BASE          API base URL or full /chat/completions URL
                            (default: https://api.openai.com/v1/chat/completions)
-  REVIEW_MODEL             Model identifier (default: gpt-4.1 for api, openai/gpt-4.1 for github-models)
+  GEMINI_API_KEY           Google Gemini API key for 'gemini-api' backend (OpenAI-compat endpoint)
+  REVIEW_MODEL             Model identifier (default: gpt-4.1 for api, gemini-2.5-pro for gemini-api)
   REVIEW_MAX_DIFF_BYTES    Override default diff byte budget
   REVIEW_FAIL_ON_BLOCKER   Set to 'true' to enable --fail-on-blocker
-  GITHUB_TOKEN             Used automatically for github-models backend in GitHub Actions
 EOF
 }
 
@@ -166,8 +165,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${BACKEND}" in
-  auto|claude|codex|gemini|api|github-models) ;;
-  *) die "Unsupported backend: '${BACKEND}'. Expected: auto, claude, codex, gemini, api, github-models" ;;
+  auto|claude|codex|gemini|api|gemini-api) ;;
+  *) die "Unsupported backend: '${BACKEND}'. Expected: auto, claude, codex, gemini, api, gemini-api" ;;
 esac
 
 if [[ ! -d "${REPO_DIR}" ]]; then
@@ -210,8 +209,8 @@ resolve_backend() {
     return 0
   fi
 
-  if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${GITHUB_TOKEN:-}" ]]; then
-    echo "github-models"
+  if [[ -n "${GEMINI_API_KEY:-}" ]]; then
+    echo "gemini-api"
     return 0
   fi
 
@@ -229,16 +228,12 @@ resolve_backend() {
 RESOLVED_BACKEND=""
 if ! RESOLVED_BACKEND="$(resolve_backend)"; then
   echo "[info] No external review backend configured or available in 'auto' mode." >&2
-  echo "       Fall back to your host agent's fresh read-only subagent, or set REVIEW_BACKEND / REVIEW_API_KEY." >&2
+  echo "       Fall back to your host agent's fresh read-only subagent, or set REVIEW_API_KEY / GEMINI_API_KEY / REVIEW_BACKEND." >&2
   exit 3
 fi
 
 if [[ -z "${MAX_DIFF_BYTES}" ]]; then
-  if [[ "${RESOLVED_BACKEND}" == "github-models" ]]; then
-    MAX_DIFF_BYTES=20000
-  else
-    MAX_DIFF_BYTES=60000
-  fi
+  MAX_DIFF_BYTES=60000
 fi
 
 # Validate backend prerequisites before building payload
@@ -256,12 +251,12 @@ if [[ "${RESOLVED_BACKEND}" == "api" ]]; then
     API_URL="${api_base}/chat/completions"
   fi
   API_MODEL="${REVIEW_MODEL:-gpt-4.1}"
-elif [[ "${RESOLVED_BACKEND}" == "github-models" ]]; then
-  [[ -n "${GITHUB_TOKEN:-}" ]] || die "GITHUB_TOKEN must be set for backend 'github-models'"
-  API_TOKEN="${GITHUB_TOKEN}"
-  # Never reuse REVIEW_API_BASE here so GITHUB_TOKEN cannot leak to a third-party provider
-  API_URL="${GITHUB_MODELS_API_URL:-https://models.github.ai/inference/chat/completions}"
-  API_MODEL="${REVIEW_MODEL:-openai/gpt-4.1}"
+elif [[ "${RESOLVED_BACKEND}" == "gemini-api" ]]; then
+  [[ -n "${GEMINI_API_KEY:-}" ]] || die "GEMINI_API_KEY must be set for backend 'gemini-api'"
+  API_TOKEN="${GEMINI_API_KEY}"
+  # Never reuse REVIEW_API_BASE here so GEMINI_API_KEY cannot leak to a third-party provider
+  API_URL="${GEMINI_API_URL:-https://generativelanguage.googleapis.com/v1beta/openai/chat/completions}"
+  API_MODEL="${REVIEW_MODEL:-gemini-2.5-pro}"
 else
   command -v "${RESOLVED_BACKEND}" >/dev/null 2>&1 || die "CLI '${RESOLVED_BACKEND}' is not installed on PATH"
 fi
@@ -438,10 +433,6 @@ fs.writeFileSync(process.argv[4], JSON.stringify(payload));
     : > "${curl_cfg}"
     printf 'header = "Authorization: Bearer %s"\n' "${API_TOKEN}" >> "${curl_cfg}"
     printf 'header = "Content-Type: application/json"\n' >> "${curl_cfg}"
-    if [[ "${RESOLVED_BACKEND}" == "github-models" ]]; then
-      printf 'header = "Accept: application/vnd.github+json"\n' >> "${curl_cfg}"
-      printf 'header = "X-GitHub-Api-Version: 2022-11-28"\n' >> "${curl_cfg}"
-    fi
   )
 
   local http_code=""
@@ -466,12 +457,17 @@ fs.writeFileSync(process.argv[4], JSON.stringify(payload));
   if command -v python3 >/dev/null 2>&1; then
     python3 -c '
 import json, sys
-data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
-choices = data.get("choices")
+raw = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
+try:
+    data = json.loads(raw)
+except Exception:
+    sys.stderr.write("[error] Non-JSON API response from endpoint (body preview: " + raw[:200] + ")\n")
+    sys.exit(1)
+choices = data.get("choices") if isinstance(data, dict) else None
 if not isinstance(choices, list) or not choices:
     sys.stderr.write("[error] Unexpected API response: missing choices\n")
     sys.exit(1)
-msg = choices[0].get("message", {})
+msg = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
 content = msg.get("content", "")
 if isinstance(content, list):
     content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
@@ -483,7 +479,14 @@ sys.stdout.write(content.strip() + "\n")
   elif command -v node >/dev/null 2>&1; then
     node -e '
 const fs = require("fs");
-const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const raw = fs.readFileSync(process.argv[1], "utf8");
+let data;
+try {
+  data = JSON.parse(raw);
+} catch {
+  console.error("[error] Non-JSON API response from endpoint (body preview: " + raw.slice(0, 200) + ")");
+  process.exit(1);
+}
 const c = data && Array.isArray(data.choices) && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
 const text = Array.isArray(c) ? c.map(p => (p && p.text) || "").join("") : c;
 if (typeof text !== "string" || !text.trim()) {
@@ -520,7 +523,7 @@ call_local_cli() {
 }
 
 REVIEW_OUT_FILE="${TMP_WORK}/review-result.md"
-if [[ "${RESOLVED_BACKEND}" == "api" || "${RESOLVED_BACKEND}" == "github-models" ]]; then
+if [[ "${RESOLVED_BACKEND}" == "api" || "${RESOLVED_BACKEND}" == "gemini-api" ]]; then
   call_openai_compat_api > "${REVIEW_OUT_FILE}" || die "Review backend '${RESOLVED_BACKEND}' failed"
 else
   call_local_cli > "${REVIEW_OUT_FILE}" || die "Review backend '${RESOLVED_BACKEND}' failed"

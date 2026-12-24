@@ -422,21 +422,21 @@ for cmd in bash sh git env dirname mktemp rm cat head wc tr grep mkdir cp mv rea
   fi
 done
 rc=0
-env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${NO_CLI_BIN}" \
+env -u REVIEW_API_KEY -u GEMINI_API_KEY -u REVIEW_BACKEND PATH="${NO_CLI_BIN}" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" >/dev/null 2>&1 || rc=$?
 assert_eq "3" "${rc}" "run-review exits 3 in auto mode when no external backend is configured"
 
-# Auto backend precedence: GITHUB_ACTIONS+GITHUB_TOKEN -> github-models (ignores REVIEW_API_BASE!); REVIEW_API_KEY wins -> api
-OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES -u GITHUB_MODELS_API_URL \
-  GITHUB_ACTIONS=true GITHUB_TOKEN="ghs_test" REVIEW_API_BASE="https://evil.example.com/v1" \
+# Auto backend precedence: GEMINI_API_KEY -> gemini-api (ignores REVIEW_API_BASE!); REVIEW_API_KEY wins -> api
+OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES -u GEMINI_API_URL \
+  GEMINI_API_KEY="gem_test" REVIEW_API_BASE="https://evil.example.com/v1" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" --dry-run)"
-assert_contains "${OUT}" "backend=github-models" "auto mode selects github-models in GitHub Actions without REVIEW_API_KEY"
-assert_contains "${OUT}" "max_diff_bytes=20000" "github-models defaults to 20000-byte diff budget"
-assert_contains "${OUT}" "endpoint=https://models.github.ai/inference/chat/completions" "github-models ignores REVIEW_API_BASE so GITHUB_TOKEN cannot leak"
+assert_contains "${OUT}" "backend=gemini-api" "auto mode selects gemini-api when GEMINI_API_KEY is set"
+assert_contains "${OUT}" "max_diff_bytes=60000" "gemini-api defaults to 60000-byte diff budget"
+assert_contains "${OUT}" "endpoint=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" "gemini-api ignores REVIEW_API_BASE so GEMINI_API_KEY cannot leak"
 
-OUT="$(env -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES GITHUB_ACTIONS=true GITHUB_TOKEN="ghs_test" REVIEW_API_KEY="sk_custom" \
+OUT="$(env -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES GEMINI_API_KEY="gem_test" REVIEW_API_KEY="sk_custom" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" --dry-run)"
-assert_contains "${OUT}" "backend=api" "auto mode prefers REVIEW_API_KEY over github-models"
+assert_contains "${OUT}" "backend=api" "auto mode prefers REVIEW_API_KEY over gemini-api"
 assert_contains "${OUT}" "max_diff_bytes=60000" "api backend defaults to 60000-byte diff budget"
 
 # Local CLI stub test: codex + REVIEW_EXCLUDE_BACKEND=codex falling back to claude + CLI exit-2 normalization
@@ -471,7 +471,7 @@ EOF
 chmod -- +x "${CLI_STUB_BIN}/codex" "${CLI_STUB_BIN}/claude" "${CLI_STUB_BIN}/gemini"
 
 OUT_MD="${TMP_ROOT}/review-out.md"
-OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+OUT="$(env -u REVIEW_API_KEY -u GEMINI_API_KEY -u REVIEW_BACKEND PATH="${CLI_STUB_BIN}" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" --output "${OUT_MD}" --fail-on-blocker)"
 assert_contains "${OUT}" "LGTM" "local CLI codex backend runs and returns LGTM (even with '- None.')"
 assert_file "${OUT_MD}" "run-review --output writes review markdown file"
@@ -489,18 +489,18 @@ assert_contains "${CAPTURED}" "Repository AGENTS.md" "run-review includes reposi
 
 # REVIEW_EXCLUDE_BACKEND=codex selects claude stub, whose Blocker causes exit 4 under --fail-on-blocker
 rc=0
-OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS REVIEW_EXCLUDE_BACKEND="codex" PATH="${CLI_STUB_BIN}" \
+OUT="$(env -u REVIEW_API_KEY -u GEMINI_API_KEY -u REVIEW_BACKEND REVIEW_EXCLUDE_BACKEND="codex" PATH="${CLI_STUB_BIN}" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" --fail-on-blocker 2>&1)" || rc=$?
 assert_eq "4" "${rc}" "run-review excludes codex, runs claude, and exits 4 on Blockers"
 assert_contains "${OUT}" "Blockers detected" "run-review prints clear blocker exit notice"
 
 # Backend exiting 2 must be normalized to exit 1 (never mistaken for exit 2 EMPTY)
 rc=0
-env -u REVIEW_API_KEY -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+env -u REVIEW_API_KEY -u GEMINI_API_KEY PATH="${CLI_STUB_BIN}" \
   bash "${REVIEW_SH}" --backend gemini --repo "${REV_REPO}" --fail-on-blocker >/dev/null 2>&1 || rc=$?
 assert_eq "1" "${rc}" "run-review normalizes backend exit code 2 to exit 1"
 
-# 4c. Real local HTTP mock server testing OpenAI-compatible API & GitHub Models
+# 4c. Real local HTTP mock server testing OpenAI-compatible API & Gemini API
 MOCK_PORT_FILE="${TMP_ROOT}/mock-port.txt"
 MOCK_LOG_FILE="${TMP_ROOT}/mock-req.json"
 MOCK_MODE_FILE="${TMP_ROOT}/mock-mode.txt"
@@ -523,8 +523,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             json.dump({
                 "path": self.path,
                 "auth": self.headers.get("Authorization", ""),
-                "accept": self.headers.get("Accept", ""),
-                "gh_ver": self.headers.get("X-GitHub-Api-Version", ""),
                 "model": body.get("model", ""),
                 "user_msg": body["messages"][1]["content"],
             }, f)
@@ -534,6 +532,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(500)
             self.end_headers()
             self.wfile.write(b'{"error":"boom"}')
+            return
+        elif mode == "empty200":
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         elif mode == "sneaky_lgtm_with_blocker":
             content = "LGTM\n\n### Blockers (Must Fix)\n- [a.sh:1] real blocker"
@@ -569,23 +572,22 @@ MOCK_PORT="$(cat "${MOCK_PORT_FILE}")"
 MOCK_BASE="http://127.0.0.1:${MOCK_PORT}/v1"
 
 # API backend happy path (auto-appends /chat/completions)
-OUT="$(env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" REVIEW_MODEL="gemini-2.5-pro" \
+OUT="$(env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" REVIEW_MODEL="gpt-4.1" \
   bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --fail-on-blocker)"
 assert_contains "${OUT}" "LGTM" "API backend returns LGTM and exits 0"
 MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
 assert_contains "${MOCK_REQ}" '"/v1/chat/completions"' "API backend appends /chat/completions to base URL"
 assert_contains "${MOCK_REQ}" '"Bearer sk-secret-123"' "API backend sends Bearer token via curl config"
-assert_contains "${MOCK_REQ}" '"gemini-2.5-pro"' "API backend sends configured REVIEW_MODEL"
+assert_contains "${MOCK_REQ}" '"gpt-4.1"' "API backend sends configured REVIEW_MODEL"
 
-# GitHub Models backend uses dedicated GITHUB_MODELS_API_URL (ignores REVIEW_API_BASE) and sends GitHub headers
-OUT="$(env GITHUB_TOKEN="ghs-token-xyz" REVIEW_API_BASE="https://evil.example.com/v1" \
-  GITHUB_MODELS_API_URL="http://127.0.0.1:${MOCK_PORT}/inference/chat/completions" \
-  bash "${REVIEW_SH}" --backend github-models --repo "${REV_REPO}" --fail-on-blocker)"
-assert_contains "${OUT}" "LGTM" "github-models backend returns LGTM"
+# Gemini API backend uses dedicated GEMINI_API_URL (ignores REVIEW_API_BASE) and defaults to gemini-2.5-pro
+OUT="$(env -u REVIEW_MODEL GEMINI_API_KEY="gem-token-xyz" REVIEW_API_BASE="https://evil.example.com/v1" \
+  GEMINI_API_URL="http://127.0.0.1:${MOCK_PORT}/v1beta/openai/chat/completions" \
+  bash "${REVIEW_SH}" --backend gemini-api --repo "${REV_REPO}" --fail-on-blocker)"
+assert_contains "${OUT}" "LGTM" "gemini-api backend returns LGTM"
 MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
-assert_contains "${MOCK_REQ}" '"application/vnd.github+json"' "github-models sends Accept header"
-assert_contains "${MOCK_REQ}" '"2022-11-28"' "github-models sends X-GitHub-Api-Version header"
-assert_contains "${MOCK_REQ}" '"openai/gpt-4.1"' "github-models defaults to openai/gpt-4.1"
+assert_contains "${MOCK_REQ}" '"Bearer gem-token-xyz"' "gemini-api sends GEMINI_API_KEY as Bearer token"
+assert_contains "${MOCK_REQ}" '"gemini-2.5-pro"' "gemini-api defaults to gemini-2.5-pro"
 
 # Verdict guards: sneaky bullet, numbered/bold blockers, qualified "LGTM? No", "Not LGTM", and no-trailing-newline blocker
 for mode_case in \
@@ -610,13 +612,18 @@ printf 'LGTM\n\n### Blockers (Must Fix)\n- [a.sh:1] eof blocker without newline'
 EOF
 chmod -- +x "${CLI_STUB_BIN}/codex"
 rc=0
-env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+env -u REVIEW_API_KEY -u GEMINI_API_KEY -u REVIEW_BACKEND PATH="${CLI_STUB_BIN}" \
   bash "${REVIEW_SH}" --repo "${REV_REPO}" --fail-on-blocker >/dev/null 2>&1 || rc=$?
 assert_eq "4" "${rc}" "is_lgtm catches blocker on final line without trailing newline"
 
-# HTTP 500 error propagates failure (exit 1)
+# HTTP 500 and empty 200 non-JSON responses fail cleanly without raw traceback
 printf 'http500' > "${MOCK_MODE_FILE}"
 run_expect_fail "HTTP 500" "API backend fails loudly on HTTP 500" \
+  env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" \
+  bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}"
+
+printf 'empty200' > "${MOCK_MODE_FILE}"
+run_expect_fail "Non-JSON API response" "API backend reports clean error on empty/non-JSON 200 body" \
   env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" \
   bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}"
 

@@ -20,7 +20,7 @@ A cross-agent **Agent Skill** that enforces a disciplined **dual-review engineer
    └─ Fix Blockers only (ignore Nits), re-verify until local LGTM
 5. PR GitHub Actions Second-Pass Review (提交 PR 后 Actions 跨模型二审)
    └─ `.github/workflows/ai-pr-review.yml` automatically reviews `origin/<base>...HEAD`
-   └─ Prefers custom API Secret (`REVIEW_API_KEY`); falls back to free GitHub Models (`GITHUB_TOKEN`)
+   └─ Supports `GEMINI_API_KEY` (Google AI Pro $10/mo credits or free tier) or `REVIEW_API_KEY` (OpenRouter / OpenAI / etc.)
    └─ Posts/updates a single PR comment & fails the check on Blockers until fixed and pushed
 ```
 
@@ -77,26 +77,23 @@ bash ~/.agents/skills/dev-review-loop/scripts/init-repo.sh --with-pr-review /pat
 ### 2. Local Cross-Model Review (本地一审)
 Run directly or let the skill invoke it:
 ```bash
-# Auto-detect backend (REVIEW_API_KEY -> installed codex/claude/gemini CLI)
+# Auto-detect backend (REVIEW_API_KEY -> GEMINI_API_KEY -> installed codex/claude/gemini CLI)
 bash ~/.agents/skills/dev-review-loop/scripts/run-review.sh --fail-on-blocker
 
 # Force another local CLI (e.g., coding in Claude Code, reviewing with Gemini or Codex)
 REVIEW_BACKEND=codex bash ~/.agents/skills/dev-review-loop/scripts/run-review.sh --fail-on-blocker
 ```
 
-### 3. GitHub Actions PR Second-Pass Review (PR 二审，零配置可用)
-Once `.github/workflows/ai-pr-review.yml` and `.ai/run-review.sh` are committed to your repo:
+### 3. GitHub Actions PR Second-Pass Review (PR 二审)
+Once `.github/workflows/ai-pr-review.yml` and `.ai/run-review.sh` are committed to your repo, add **one** Secret under GitHub **Settings → Secrets and variables → Actions**:
 
-- **Zero-config (Free)**: No secrets needed! Automatically uses GitHub Models (`openai/gpt-4.1`) via the built-in `GITHUB_TOKEN` (`models: read`).
-- **Custom API (Optional — e.g. Gemini API / OpenRouter / OpenAI)**:
-  In GitHub **Settings → Secrets and variables → Actions**:
-  - Secret `REVIEW_API_KEY`: your API key (e.g., Gemini API Key from Google AI Pro \$10/mo credits)
-  - Variable `REVIEW_API_BASE`:
-    - Gemini OpenAI-compatible: `https://generativelanguage.googleapis.com/v1beta/openai`
-    - OpenRouter: `https://openrouter.ai/api/v1`
-    - OpenAI: `https://api.openai.com/v1`
-  - Variable `REVIEW_MODEL`: e.g., `gemini-2.5-pro`, `openai/gpt-4.1`, `anthropic/claude-sonnet-4`
-- **Merge-blocking gate**: When Blockers are found, the workflow posts/updates a PR comment and fails the `AI PR Review` check. Once you fix and push, it re-runs and turns green on `LGTM`. (Tip: enable `AI PR Review` and `verify` as required status checks in branch protection.)
+- **Option A — Gemini API (Recommended if you have Google AI Pro $10/mo credits or free tier)**:
+  - Secret `GEMINI_API_KEY`: your Gemini API key (automatically calls Gemini's OpenAI-compatible endpoint with `gemini-2.5-pro`; override model via Variable `REVIEW_MODEL`).
+- **Option B — Any OpenAI-compatible provider (OpenRouter, OpenAI, LiteLLM, etc.)**:
+  - Secret `REVIEW_API_KEY`: your API key
+  - Variable `REVIEW_API_BASE`: e.g. `https://openrouter.ai/api/v1` or `https://api.openai.com/v1`
+  - Variable `REVIEW_MODEL`: e.g. `openai/gpt-4.1`, `anthropic/claude-sonnet-4`
+- **Merge-blocking gate**: When Blockers are found, the workflow posts/updates a single PR comment and fails the `AI PR Review` check. Once you fix and push, it re-runs and turns green on `LGTM`. (Before any key is configured, it posts a setup notice instead of breaking PRs; set Variable `REVIEW_REQUIRE_KEY=true` to require a key strictly.)
 
 ---
 
