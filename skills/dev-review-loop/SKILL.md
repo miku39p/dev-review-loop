@@ -1,0 +1,109 @@
+---
+name: dev-review-loop
+description: >-
+  Run a structured Plan -> Implement -> Verify -> Adversarial Code & Test Review -> Fix
+  workflow to keep codebase quality consistent across different AI agents and sessions.
+  Use when implementing non-trivial features, bug fixes, or refactors where preventing
+  architectural drift, fake tests, and regressions matters, or when initializing a repo
+  with AGENTS.md, verify commands, and review checklists.
+---
+
+# Dev Review Loop
+
+A cross-agent engineering workflow that prevents codebases from degrading when different
+AI agents or sessions work on the same repository.
+
+## Core Principles
+
+1. **Machine-enforced gates over prose**: Rely on `verify` commands (formatter, linter,
+   type-checker, tests) rather than memory.
+2. **Independent adversarial review**: Never let the same implementation context grade its
+   own work. Always review the `git diff` from a fresh, read-only perspective.
+3. **Audit tests as strictly as code**: Catch fake tests (over-mocked core logic, weakened
+   assertions, missing edge cases).
+4. **Circuit breaker**: Fix **Blocker** issues only, and cap review cycles at **2 rounds**.
+
+---
+
+## Mode A: Bootstrap a Repository (One-Time Setup)
+
+If the repository lacks `AGENTS.md`, a unified verify target, or `.ai/review-checklist.md`,
+run the initializer or create them from [references/templates.md](./references/templates.md):
+
+```bash
+bash ./scripts/init-repo.sh /path/to/repo
+```
+
+Then tailor `AGENTS.md` to record:
+- Actual directory ownership and boundaries
+- 1–2 **Golden Example** file paths for new features to mimic
+- Explicit **Do NOT** anti-patterns
+- The single verification command (`make verify`, `npm run verify`, etc.)
+
+---
+
+## Mode B: Feature / Fix Execution Loop
+
+Follow these 5 steps in order. Do not skip verification or independent review.
+
+### Step 1: Read Rules & Align on a Short Plan
+1. Read `AGENTS.md` (and `ARCHITECTURE.md` if present) and inspect the referenced Golden
+   Example files.
+2. Output a concise plan (under 15 lines) before editing code:
+   - Files to add or modify
+   - Data contract / API / schema changes
+   - Concrete test cases (happy path + key edge cases)
+   - Verification command to run
+3. If the task modifies more than 3 files, changes public APIs/schemas, or has ambiguous
+   requirements, wait for user approval before editing. For small, unambiguous tasks,
+   proceed directly.
+
+### Step 2: Implement + Inner Verification Loop
+1. Implement the smallest clean change matching the Golden Examples. Do not refactor
+   unrelated files.
+2. Add or update unit/integration tests covering the new behavior and edge cases.
+   - For bug fixes, add a test that fails before the fix and passes after.
+   - Never delete assertions, weaken assertions, or mock out the core logic under test.
+3. Run the repository's unified verification command (or fallback auto-detector
+   [scripts/run-verify.sh](./scripts/run-verify.sh)):
+   - Loop `fix -> verify` until formatter, linter, type-checker, and tests all pass with
+     zero errors.
+
+### Step 3: Outer Adversarial Review (Code + Tests)
+Inspect the full diff (`git status` and `git diff` / `git diff --cached`) against
+[references/review-checklist.md](./references/review-checklist.md).
+
+**How to isolate the reviewer (pick the strongest option supported by your host tool):**
+- **Subagent-capable hosts** (Antigravity, Claude Code, Codex, OpenCode, etc.): Invoke a
+  **fresh read-only subagent** and pass only:
+  1. `AGENTS.md` (if present)
+  2. `references/review-checklist.md`
+  3. The task goal and `git diff` (or tell it to run `git diff`)
+  Do **not** pass your implementation reasoning or ask it to confirm your work.
+- **Single-session hosts without subagents**: Explicitly switch into a strict, skeptical
+  reviewer pass that reads only `AGENTS.md`, `references/review-checklist.md`, and the raw
+  `git diff` from disk, applying the mutation sanity check ("If I invert a key condition in
+  the diff, will the new tests fail?").
+
+The reviewer must classify every finding strictly as:
+- **Blocker**: Logic bugs, security/concurrency/data-loss risks, `AGENTS.md` or architecture
+  boundary violations, scope creep into unrelated files, or **fake/weak tests**.
+- **Nit**: Pure style or personal preference.
+
+If there are zero Blockers, the reviewer outputs `LGTM`.
+
+### Step 4: Targeted Fix & Circuit Breaker
+- If `LGTM`: Proceed to Step 5.
+- If Blockers exist:
+  1. Fix **only** the Blocker items (ignore Nits unless trivial and zero-risk).
+  2. Re-run the full Step 2 verification command until green.
+  3. Re-run Step 3 review on the updated diff.
+- **Circuit Breaker (Max 2 Review Rounds)**: If Blockers remain after 2 review-fix cycles,
+  **stop looping**. Summarize the unresolved tension and ask the user for a design decision.
+
+### Step 5: Final Handoff Summary
+Present a concise handoff report to the user:
+- **Changed files**: bullet list with brief purpose
+- **Verification**: exact command run and result
+- **Review outcome**: round count, Blockers fixed (if any), final `LGTM` status
+- **Next step**: remind the user to skim `git diff` before committing/merging
