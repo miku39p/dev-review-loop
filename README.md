@@ -14,7 +14,7 @@ A cross-agent **Agent Skill** that enforces a disciplined engineering loop so di
 2. Implement + Inner Verify Loop (实现 + 内循环自动门禁)
    └─ Minimal scoped diff + real tests -> loop until `make verify` / `run-verify.sh` is green
 3. Outer Adversarial Review (独立对抗式审查：代码 + 测试)
-   └─ Fresh read-only subagent / clean context reviews ONLY `git diff`
+   └─ Fresh read-only subagent / clean context reviews full change set (tracked diff + untracked files)
    └─ Audits both production code AND test quality (anti-fake-test / mutation check)
 4. Targeted Fix + Circuit Breaker (定点修 Blocker + 熔断机制)
    └─ Fix Blockers only (ignore Nits), re-verify, cap at max 2 rounds
@@ -67,9 +67,9 @@ curl -fsSL https://raw.githubusercontent.com/miku39p/dev-review-loop/main/instal
 Ask any AI tool:
 > "Use `dev-review-loop` to bootstrap `AGENTS.md`, verify command, and review checklist for this repo."
 
-Or run directly:
+Or run the installed helper script directly (adjust path if installed for Claude/Cursor/Antigravity):
 ```bash
-bash skills/dev-review-loop/scripts/init-repo.sh /path/to/your-repo
+bash ~/.agents/skills/dev-review-loop/scripts/init-repo.sh /path/to/your-repo
 ```
 
 ### 2. Run on any feature or bug fix (日常开发一键调用)
@@ -80,13 +80,26 @@ Simply prompt your AI tool:
 
 ---
 
+## Development & Self-Verification
+
+This repository dogfoods its own workflow (`AGENTS.md`, `.ai/review-checklist.md`, `Makefile`, and GitHub Actions CI). Run the full gate locally:
+
+```bash
+make verify
+```
+
+---
+
 ## Repository Structure
 
 ```text
 dev-review-loop/
+├── AGENTS.md                                       # Repo guardrails for AI agents
+├── Makefile                                        # Unified `make verify` gate
 ├── install.sh                                      # Cross-tool 1-command installer
-├── README.md
-├── LICENSE
+├── .ai/review-checklist.md                         # Repo review checklist
+├── .github/workflows/verify.yml                    # CI running `make verify`
+├── tests/test_scripts.sh                           # Automated test suite for all scripts
 └── skills/
     └── dev-review-loop/
         ├── SKILL.md                                # Open Agent Skill entry point

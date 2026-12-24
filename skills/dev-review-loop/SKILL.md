@@ -18,7 +18,8 @@ AI agents or sessions work on the same repository.
 1. **Machine-enforced gates over prose**: Rely on `verify` commands (formatter, linter,
    type-checker, tests) rather than memory.
 2. **Independent adversarial review**: Never let the same implementation context grade its
-   own work. Always review the `git diff` from a fresh, read-only perspective.
+   own work. Always review the full change set (tracked diff + untracked new files) from a
+   fresh, read-only perspective.
 3. **Audit tests as strictly as code**: Catch fake tests (over-mocked core logic, weakened
    assertions, missing edge cases).
 4. **Circuit breaker**: Fix **Blocker** issues only, and cap review cycles at **2 rounds**.
@@ -28,10 +29,11 @@ AI agents or sessions work on the same repository.
 ## Mode A: Bootstrap a Repository (One-Time Setup)
 
 If the repository lacks `AGENTS.md`, a unified verify target, or `.ai/review-checklist.md`,
-run the initializer or create them from [references/templates.md](./references/templates.md):
+run the initializer from this skill's directory (`<skill-dir>` = the directory containing
+this `SKILL.md`) or create them from [references/templates.md](./references/templates.md):
 
 ```bash
-bash ./scripts/init-repo.sh /path/to/repo
+bash "<skill-dir>/scripts/init-repo.sh" /path/to/repo
 ```
 
 Then tailor `AGENTS.md` to record:
@@ -65,25 +67,29 @@ Follow these 5 steps in order. Do not skip verification or independent review.
    - For bug fixes, add a test that fails before the fix and passes after.
    - Never delete assertions, weaken assertions, or mock out the core logic under test.
 3. Run the repository's unified verification command (or fallback auto-detector
-   [scripts/run-verify.sh](./scripts/run-verify.sh)):
+   `bash "<skill-dir>/scripts/run-verify.sh" /path/to/repo`):
    - Loop `fix -> verify` until formatter, linter, type-checker, and tests all pass with
      zero errors.
 
 ### Step 3: Outer Adversarial Review (Code + Tests)
-Inspect the full diff (`git status` and `git diff` / `git diff --cached`) against
+Inspect the **entire change set**—including unstaged changes (`git diff`), staged changes
+(`git diff --cached`), and **untracked new files** (`git ls-files --others --exclude-standard`)—
+against `<repo>/.ai/review-checklist.md` if present, otherwise
 [references/review-checklist.md](./references/review-checklist.md).
 
 **How to isolate the reviewer (pick the strongest option supported by your host tool):**
 - **Subagent-capable hosts** (Antigravity, Claude Code, Codex, OpenCode, etc.): Invoke a
   **fresh read-only subagent** and pass only:
-  1. `AGENTS.md` (if present)
-  2. `references/review-checklist.md`
-  3. The task goal and `git diff` (or tell it to run `git diff`)
+  1. `<repo>/AGENTS.md` (if present)
+  2. `<repo>/.ai/review-checklist.md` (if present) or `<skill-dir>/references/review-checklist.md`
+  3. The task goal and instructions to inspect `git status`, `git diff`, `git diff --cached`,
+     and every untracked file listed by `git ls-files --others --exclude-standard`
   Do **not** pass your implementation reasoning or ask it to confirm your work.
 - **Single-session hosts without subagents**: Explicitly switch into a strict, skeptical
-  reviewer pass that reads only `AGENTS.md`, `references/review-checklist.md`, and the raw
-  `git diff` from disk, applying the mutation sanity check ("If I invert a key condition in
-  the diff, will the new tests fail?").
+  reviewer pass that reads only `AGENTS.md`, the active checklist (`.ai/review-checklist.md`
+  or `references/review-checklist.md`), the raw `git diff` / `git diff --cached`, and any
+  untracked new files from disk, applying the mutation sanity check ("If I invert a key
+  condition in the diff, will the new tests fail?").
 
 The reviewer must classify every finding strictly as:
 - **Blocker**: Logic bugs, security/concurrency/data-loss risks, `AGENTS.md` or architecture
@@ -97,7 +103,7 @@ If there are zero Blockers, the reviewer outputs `LGTM`.
 - If Blockers exist:
   1. Fix **only** the Blocker items (ignore Nits unless trivial and zero-risk).
   2. Re-run the full Step 2 verification command until green.
-  3. Re-run Step 3 review on the updated diff.
+  3. Re-run Step 3 review on the updated change set.
 - **Circuit Breaker (Max 2 Review Rounds)**: If Blockers remain after 2 review-fix cycles,
   **stop looping**. Summarize the unresolved tension and ask the user for a design decision.
 
@@ -106,4 +112,4 @@ Present a concise handoff report to the user:
 - **Changed files**: bullet list with brief purpose
 - **Verification**: exact command run and result
 - **Review outcome**: round count, Blockers fixed (if any), final `LGTM` status
-- **Next step**: remind the user to skim `git diff` before committing/merging
+- **Next step**: remind the user to skim `git diff` and `git status` before committing/merging

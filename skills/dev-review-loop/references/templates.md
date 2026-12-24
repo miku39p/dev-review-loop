@@ -7,7 +7,7 @@ same guardrails.
 
 ## 1. `AGENTS.md` Template
 
-```markdown
+````markdown
 # AGENTS.md
 
 ## Architecture & Directory Ownership
@@ -33,7 +33,7 @@ Run this single command after every change and before handoff:
 ```bash
 make verify
 ```
-```
+````
 
 ---
 
@@ -62,7 +62,7 @@ verify:
 ```makefile
 .PHONY: verify
 verify:
-	gofmt -l . | (! grep .)
+	out="$$(gofmt -l .)" && test -z "$$out"
 	go vet ./...
 	golangci-lint run
 	go test -race ./...
