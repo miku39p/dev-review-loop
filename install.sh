@@ -208,7 +208,7 @@ install_to_dir() {
   local script_file
   for script_file in "${ACTIVE_STAGING}/${SKILL_NAME}/scripts/"*.sh; do
     [[ -e "${script_file}" ]] || continue
-    chmod +x -- "${script_file}"
+    chmod -- +x "${script_file}"
   done
 
   local had_existing=false

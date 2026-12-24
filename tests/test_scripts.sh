@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Automated test suite for install.sh, init-repo.sh, and run-verify.sh.
+# Automated test suite for install.sh, init-repo.sh, run-verify.sh, and run-review.sh.
 # Runs entirely in isolated temporary directories with zero side effects.
 
 ROOT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL_SH="${ROOT_DIR}/install.sh"
 INIT_SH="${ROOT_DIR}/skills/dev-review-loop/scripts/init-repo.sh"
 VERIFY_SH="${ROOT_DIR}/skills/dev-review-loop/scripts/run-verify.sh"
+REVIEW_SH="${ROOT_DIR}/skills/dev-review-loop/scripts/run-review.sh"
 
 TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf -- "${TMP_ROOT}"' EXIT
+MOCK_SERVER_PID=""
+cleanup_tests() {
+  if [[ -n "${MOCK_SERVER_PID}" ]]; then
+    kill "${MOCK_SERVER_PID}" 2>/dev/null || true
+    wait "${MOCK_SERVER_PID}" 2>/dev/null || true
+  fi
+  rm -rf -- "${TMP_ROOT}"
+}
+trap cleanup_tests EXIT
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -355,6 +364,285 @@ run_expect_fail "Unknown option" "run-verify rejects unknown flag" bash "${VERIF
 run_expect_fail "must not be empty" "run-verify rejects empty repo_dir" bash "${VERIFY_SH}" ""
 run_expect_fail "extra argument" "run-verify rejects extra positional argument" bash "${VERIFY_SH}" "${MAKE_SPACE}" "${GNU_MAKE}"
 run_expect_fail "does not exist" "run-verify rejects non-existent repo_dir" bash "${VERIFY_SH}" "${TMP_ROOT}/nope"
+
+echo "=== 4. init-repo --with-pr-review & run-review.sh tests ==="
+
+# 4a. init-repo.sh --with-pr-review scaffolds workflow and executable runner
+PR_BOOT_REPO="${TMP_ROOT}/pr-boot-repo"
+mkdir -p -- "${PR_BOOT_REPO}"
+bash "${INIT_SH}" --with-pr-review "${PR_BOOT_REPO}" >/dev/null
+assert_file "${PR_BOOT_REPO}/.github/workflows/ai-pr-review.yml" "init-repo --with-pr-review creates ai-pr-review.yml"
+assert_file "${PR_BOOT_REPO}/.ai/run-review.sh" "init-repo --with-pr-review creates .ai/run-review.sh"
+if [[ -x "${PR_BOOT_REPO}/.ai/run-review.sh" ]]; then
+  pass ".ai/run-review.sh is executable"
+else
+  fail ".ai/run-review.sh should be executable"
+fi
+OUT="$(bash "${INIT_SH}" --with-pr-review "${PR_BOOT_REPO}")"
+assert_contains "${OUT}" "[skip] ${PR_BOOT_REPO}/.github/workflows/ai-pr-review.yml" "init-repo --with-pr-review is idempotent without --force"
+echo "# CUSTOM_WF" >> "${PR_BOOT_REPO}/.github/workflows/ai-pr-review.yml"
+bash "${INIT_SH}" --with-pr-review --force "${PR_BOOT_REPO}" >/dev/null
+if grep -q -- "CUSTOM_WF" "${PR_BOOT_REPO}/.github/workflows/ai-pr-review.yml"; then
+  fail "init-repo --with-pr-review --force should overwrite existing workflow"
+else
+  pass "init-repo --with-pr-review --force overwrites existing workflow"
+fi
+
+# 4b. Prepare isolated git fixture repo for run-review.sh
+REV_REPO="${TMP_ROOT}/review-repo"
+mkdir -p -- "${REV_REPO}"
+git -C "${REV_REPO}" init -b main --quiet
+git -C "${REV_REPO}" config user.name "Test"
+git -C "${REV_REPO}" config user.email "test@example.com"
+bash "${INIT_SH}" "${REV_REPO}" >/dev/null
+printf 'hello\n' > "${REV_REPO}/app.txt"
+git -C "${REV_REPO}" add -A
+git -C "${REV_REPO}" commit -m "init" --quiet
+
+# Empty change set -> exit 2 (with configured dummy backend)
+rc=0
+env REVIEW_API_KEY="sk-test" bash "${REVIEW_SH}" --repo "${REV_REPO}" --dry-run >/dev/null 2>&1 || rc=$?
+assert_eq "2" "${rc}" "run-review exits 2 on empty change set"
+
+# Create local unstaged change + untracked text file + blank-line text file + binary file + external symlink
+EXT_SECRET="${TMP_ROOT}/external-secret.txt"
+printf 'TOP_SECRET_SHOULD_NOT_LEAK\n' > "${EXT_SECRET}"
+printf 'hello world\n' > "${REV_REPO}/app.txt"
+printf 'new helper file content\n' > "${REV_REPO}/new_feature.txt"
+printf '\n\n' > "${REV_REPO}/blank_lines.txt"
+printf '\x00\x01\x02binary\x00' > "${REV_REPO}/blob.bin"
+ln -s -- "${EXT_SECRET}" "${REV_REPO}/leak_link.txt"
+
+# No external backend in auto mode -> exit 3
+NO_CLI_BIN="${TMP_ROOT}/no-cli-bin"
+mkdir -p -- "${NO_CLI_BIN}"
+for cmd in bash sh git env dirname mktemp rm cat head wc tr grep mkdir cp mv readlink; do
+  if p="$(command -v "${cmd}" 2>/dev/null)"; then
+    ln -sf -- "${p}" "${NO_CLI_BIN}/${cmd}"
+  fi
+done
+rc=0
+env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${NO_CLI_BIN}" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" >/dev/null 2>&1 || rc=$?
+assert_eq "3" "${rc}" "run-review exits 3 in auto mode when no external backend is configured"
+
+# Auto backend precedence: GITHUB_ACTIONS+GITHUB_TOKEN -> github-models (ignores REVIEW_API_BASE!); REVIEW_API_KEY wins -> api
+OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES -u GITHUB_MODELS_API_URL \
+  GITHUB_ACTIONS=true GITHUB_TOKEN="ghs_test" REVIEW_API_BASE="https://evil.example.com/v1" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" --dry-run)"
+assert_contains "${OUT}" "backend=github-models" "auto mode selects github-models in GitHub Actions without REVIEW_API_KEY"
+assert_contains "${OUT}" "max_diff_bytes=20000" "github-models defaults to 20000-byte diff budget"
+assert_contains "${OUT}" "endpoint=https://models.github.ai/inference/chat/completions" "github-models ignores REVIEW_API_BASE so GITHUB_TOKEN cannot leak"
+
+OUT="$(env -u REVIEW_BACKEND -u REVIEW_MAX_DIFF_BYTES GITHUB_ACTIONS=true GITHUB_TOKEN="ghs_test" REVIEW_API_KEY="sk_custom" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" --dry-run)"
+assert_contains "${OUT}" "backend=api" "auto mode prefers REVIEW_API_KEY over github-models"
+assert_contains "${OUT}" "max_diff_bytes=60000" "api backend defaults to 60000-byte diff budget"
+
+# Local CLI stub test: codex + REVIEW_EXCLUDE_BACKEND=codex falling back to claude + CLI exit-2 normalization
+CLI_STUB_BIN="${TMP_ROOT}/cli-stub-bin"
+mkdir -p -- "${CLI_STUB_BIN}"
+for cmd in bash sh git env dirname mktemp rm cat head wc tr grep mkdir cp mv readlink; do
+  if p="$(command -v "${cmd}" 2>/dev/null)"; then
+    ln -sf -- "${p}" "${CLI_STUB_BIN}/${cmd}"
+  fi
+done
+PROMPT_CAPTURE="${TMP_ROOT}/captured-prompt.txt"
+cat > "${CLI_STUB_BIN}/codex" <<EOF
+#!/usr/bin/env bash
+cat > "${PROMPT_CAPTURE}"
+echo "LGTM"
+echo ""
+echo "### Blockers (Must Fix)"
+echo "- None."
+EOF
+cat > "${CLI_STUB_BIN}/claude" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "### Blockers (Must Fix)"
+echo "- [app.txt:1] **Issue**: test blocker -> **Why**: test -> **Required fix**: fix"
+EOF
+cat > "${CLI_STUB_BIN}/gemini" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "cli usage error" >&2
+exit 2
+EOF
+chmod -- +x "${CLI_STUB_BIN}/codex" "${CLI_STUB_BIN}/claude" "${CLI_STUB_BIN}/gemini"
+
+OUT_MD="${TMP_ROOT}/review-out.md"
+OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" --output "${OUT_MD}" --fail-on-blocker)"
+assert_contains "${OUT}" "LGTM" "local CLI codex backend runs and returns LGTM (even with '- None.')"
+assert_file "${OUT_MD}" "run-review --output writes review markdown file"
+CAPTURED="$(cat "${PROMPT_CAPTURE}")"
+assert_contains "${CAPTURED}" "new helper file content" "run-review includes untracked text file content"
+assert_contains "${CAPTURED}" "Untracked new file: blank_lines.txt" "run-review treats blank-line text file as text (not binary)"
+assert_contains "${CAPTURED}" "Untracked binary file: blob.bin (content omitted)" "run-review omits binary untracked file contents"
+assert_contains "${CAPTURED}" "Untracked symlink: leak_link.txt -> ${EXT_SECRET}" "run-review records untracked symlink target without dereferencing"
+if [[ "${CAPTURED}" == *"TOP_SECRET_SHOULD_NOT_LEAK"* ]]; then
+  fail "run-review leaked external symlink target content into prompt"
+else
+  pass "run-review does not leak external symlink target content"
+fi
+assert_contains "${CAPTURED}" "Repository AGENTS.md" "run-review includes repository AGENTS.md"
+
+# REVIEW_EXCLUDE_BACKEND=codex selects claude stub, whose Blocker causes exit 4 under --fail-on-blocker
+rc=0
+OUT="$(env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS REVIEW_EXCLUDE_BACKEND="codex" PATH="${CLI_STUB_BIN}" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" --fail-on-blocker 2>&1)" || rc=$?
+assert_eq "4" "${rc}" "run-review excludes codex, runs claude, and exits 4 on Blockers"
+assert_contains "${OUT}" "Blockers detected" "run-review prints clear blocker exit notice"
+
+# Backend exiting 2 must be normalized to exit 1 (never mistaken for exit 2 EMPTY)
+rc=0
+env -u REVIEW_API_KEY -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+  bash "${REVIEW_SH}" --backend gemini --repo "${REV_REPO}" --fail-on-blocker >/dev/null 2>&1 || rc=$?
+assert_eq "1" "${rc}" "run-review normalizes backend exit code 2 to exit 1"
+
+# 4c. Real local HTTP mock server testing OpenAI-compatible API & GitHub Models
+MOCK_PORT_FILE="${TMP_ROOT}/mock-port.txt"
+MOCK_LOG_FILE="${TMP_ROOT}/mock-req.json"
+MOCK_MODE_FILE="${TMP_ROOT}/mock-mode.txt"
+printf 'lgtm' > "${MOCK_MODE_FILE}"
+
+python3 - "${MOCK_PORT_FILE}" "${MOCK_LOG_FILE}" "${MOCK_MODE_FILE}" <<'PYEOF' &
+import http.server, json, sys
+
+port_file, log_file, mode_file = sys.argv[1], sys.argv[2], sys.argv[3]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        body = json.loads(raw)
+        with open(log_file, "w", encoding="utf-8") as f:
+            json.dump({
+                "path": self.path,
+                "auth": self.headers.get("Authorization", ""),
+                "accept": self.headers.get("Accept", ""),
+                "gh_ver": self.headers.get("X-GitHub-Api-Version", ""),
+                "model": body.get("model", ""),
+                "user_msg": body["messages"][1]["content"],
+            }, f)
+
+        mode = open(mode_file, "r", encoding="utf-8").read().strip()
+        if mode == "http500":
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b'{"error":"boom"}')
+            return
+        elif mode == "sneaky_lgtm_with_blocker":
+            content = "LGTM\n\n### Blockers (Must Fix)\n- [a.sh:1] real blocker"
+        elif mode == "numbered_blocker_bold":
+            content = "LGTM\n\n**Blockers (Must Fix)**\n1. [a.sh:2] numbered blocker"
+        elif mode == "qualified_lgtm":
+            content = "LGTM? No, blockers found:"
+        elif mode == "not_lgtm":
+            content = "Not LGTM — see issues below."
+        else:
+            content = "LGTM\n\n### Blockers (Must Fix)\nNone."
+
+        resp = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w", encoding="utf-8") as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+PYEOF
+MOCK_SERVER_PID=$!
+
+# Wait briefly for mock server to bind port
+for _ in $(seq 1 30); do
+  [[ -s "${MOCK_PORT_FILE}" ]] && break
+  sleep 0.1
+done
+MOCK_PORT="$(cat "${MOCK_PORT_FILE}")"
+MOCK_BASE="http://127.0.0.1:${MOCK_PORT}/v1"
+
+# API backend happy path (auto-appends /chat/completions)
+OUT="$(env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" REVIEW_MODEL="gemini-2.5-pro" \
+  bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --fail-on-blocker)"
+assert_contains "${OUT}" "LGTM" "API backend returns LGTM and exits 0"
+MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
+assert_contains "${MOCK_REQ}" '"/v1/chat/completions"' "API backend appends /chat/completions to base URL"
+assert_contains "${MOCK_REQ}" '"Bearer sk-secret-123"' "API backend sends Bearer token via curl config"
+assert_contains "${MOCK_REQ}" '"gemini-2.5-pro"' "API backend sends configured REVIEW_MODEL"
+
+# GitHub Models backend uses dedicated GITHUB_MODELS_API_URL (ignores REVIEW_API_BASE) and sends GitHub headers
+OUT="$(env GITHUB_TOKEN="ghs-token-xyz" REVIEW_API_BASE="https://evil.example.com/v1" \
+  GITHUB_MODELS_API_URL="http://127.0.0.1:${MOCK_PORT}/inference/chat/completions" \
+  bash "${REVIEW_SH}" --backend github-models --repo "${REV_REPO}" --fail-on-blocker)"
+assert_contains "${OUT}" "LGTM" "github-models backend returns LGTM"
+MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
+assert_contains "${MOCK_REQ}" '"application/vnd.github+json"' "github-models sends Accept header"
+assert_contains "${MOCK_REQ}" '"2022-11-28"' "github-models sends X-GitHub-Api-Version header"
+assert_contains "${MOCK_REQ}" '"openai/gpt-4.1"' "github-models defaults to openai/gpt-4.1"
+
+# Verdict guards: sneaky bullet, numbered/bold blockers, qualified "LGTM? No", "Not LGTM", and no-trailing-newline blocker
+for mode_case in \
+  "sneaky_lgtm_with_blocker:is_lgtm rejects LGTM plus bullet under Blockers" \
+  "numbered_blocker_bold:is_lgtm rejects numbered blocker under bold Blockers heading" \
+  "qualified_lgtm:is_lgtm rejects 'LGTM? No, blockers found:'" \
+  "not_lgtm:is_lgtm rejects 'Not LGTM'"; do
+  m="${mode_case%%:*}"
+  desc="${mode_case#*:}"
+  printf '%s' "${m}" > "${MOCK_MODE_FILE}"
+  rc=0
+  env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" \
+    bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --fail-on-blocker >/dev/null 2>&1 || rc=$?
+  assert_eq "4" "${rc}" "${desc}"
+done
+
+# No-trailing-newline blocker via CLI stub must NOT be dropped by read loop
+cat > "${CLI_STUB_BIN}/codex" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'LGTM\n\n### Blockers (Must Fix)\n- [a.sh:1] eof blocker without newline'
+EOF
+chmod -- +x "${CLI_STUB_BIN}/codex"
+rc=0
+env -u REVIEW_API_KEY -u REVIEW_BACKEND -u GITHUB_TOKEN -u GITHUB_ACTIONS PATH="${CLI_STUB_BIN}" \
+  bash "${REVIEW_SH}" --repo "${REV_REPO}" --fail-on-blocker >/dev/null 2>&1 || rc=$?
+assert_eq "4" "${rc}" "is_lgtm catches blocker on final line without trailing newline"
+
+# HTTP 500 error propagates failure (exit 1)
+printf 'http500' > "${MOCK_MODE_FILE}"
+run_expect_fail "HTTP 500" "API backend fails loudly on HTTP 500" \
+  env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" \
+  bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}"
+
+# PR mode (--base-ref) + diff truncation test
+printf 'lgtm' > "${MOCK_MODE_FILE}"
+git -C "${REV_REPO}" checkout -b feat-pr --quiet
+git -C "${REV_REPO}" add app.txt new_feature.txt
+git -C "${REV_REPO}" commit -m "feat: pr change" --quiet
+rm -f -- "${REV_REPO}/blob.bin" "${REV_REPO}/blank_lines.txt" "${REV_REPO}/leak_link.txt"
+OUT="$(env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" \
+  bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --base-ref main --max-diff-bytes 40 --fail-on-blocker)"
+assert_contains "${OUT}" "LGTM" "run-review supports --base-ref PR diff mode"
+MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
+assert_contains "${MOCK_REQ}" "exceeded 40 bytes" "run-review truncates oversized diffs cleanly"
+
+# Validation & security guards for run-review.sh
+run_expect_fail "Invalid --base-ref" "run-review rejects non-existent --base-ref" \
+  env REVIEW_API_KEY="sk-test" bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --base-ref no-such-branch
+run_expect_fail "invalid control or quote" "run-review blocks curl config injection in API token" \
+  env REVIEW_API_KEY='bad"token' bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --dry-run
+run_expect_fail "Unsupported backend" "run-review rejects unsupported --backend" \
+  bash "${REVIEW_SH}" --backend unknown --repo "${REV_REPO}"
+run_expect_fail "positive integer" "run-review rejects non-numeric --max-diff-bytes" \
+  bash "${REVIEW_SH}" --max-diff-bytes abc --repo "${REV_REPO}"
+run_expect_fail "Not a git repository" "run-review rejects non-git directory" \
+  bash "${REVIEW_SH}" --repo "${TMP_ROOT}"
 
 echo ""
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed"

@@ -1,0 +1,128 @@
+name: AI PR Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  models: read
+
+concurrency:
+  group: ai-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ai-review:
+    # Skip fork PRs where GITHUB_TOKEN is read-only and repo secrets are unavailable
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with base history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run independent AI adversarial review
+        id: review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW_API_KEY: ${{ secrets.REVIEW_API_KEY }}
+          REVIEW_API_BASE: ${{ vars.REVIEW_API_BASE }}
+          REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_MAX_DIFF_BYTES: ${{ vars.REVIEW_MAX_DIFF_BYTES }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          set +e
+          if [ -f "./skills/dev-review-loop/scripts/run-review.sh" ]; then
+            REVIEW_SCRIPT="./skills/dev-review-loop/scripts/run-review.sh"
+          elif [ -f "./.ai/run-review.sh" ]; then
+            REVIEW_SCRIPT="./.ai/run-review.sh"
+          else
+            echo "[error] Neither skills/dev-review-loop/scripts/run-review.sh nor .ai/run-review.sh found." >&2
+            exit 1
+          fi
+
+          bash "${REVIEW_SCRIPT}" \
+            --base-ref "${BASE_REF}" \
+            --output review-output.md \
+            --fail-on-blocker
+          RC=$?
+          echo "exit_code=${RC}" >> "${GITHUB_OUTPUT}"
+
+          if [ "${RC}" -eq 0 ]; then
+            echo "status=LGTM" >> "${GITHUB_OUTPUT}"
+          elif [ "${RC}" -eq 4 ]; then
+            echo "status=BLOCKERS" >> "${GITHUB_OUTPUT}"
+          elif [ "${RC}" -eq 2 ]; then
+            echo "status=EMPTY" >> "${GITHUB_OUTPUT}"
+          else
+            echo "status=ERROR" >> "${GITHUB_OUTPUT}"
+          fi
+          exit 0
+
+      - name: Post or update PR review comment
+        if: always() && (steps.review.outputs.status == 'LGTM' || steps.review.outputs.status == 'BLOCKERS')
+        uses: actions/github-script@v7
+        env:
+          REVIEW_STATUS: ${{ steps.review.outputs.status }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- dev-review-loop-pr-review -->';
+            const status = process.env.REVIEW_STATUS;
+            const header = status === 'LGTM'
+              ? '## ✅ AI PR Review — LGTM'
+              : '## ❌ AI PR Review — Blockers Found';
+            const raw = fs.existsSync('review-output.md')
+              ? fs.readFileSync('review-output.md', 'utf8').trim()
+              : '_No review output generated._';
+            const maxBody = 60000;
+            const clipped = raw.length > maxBody
+              ? `${raw.slice(0, maxBody)}\n\n_(truncated)_`
+              : raw;
+            const body = `${marker}\n${header}\n\n${clipped}\n\n---\n_Automated second-pass review via dev-review-loop._`;
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) =>
+                c.user &&
+                c.user.login === 'github-actions[bot]' &&
+                c.body &&
+                c.body.includes(marker)
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+      - name: Enforce PR review gate
+        env:
+          REVIEW_RC: ${{ steps.review.outputs.exit_code }}
+          REVIEW_STATUS: ${{ steps.review.outputs.status }}
+        run: |
+          if [ "${REVIEW_RC}" -eq 0 ] || [ "${REVIEW_RC}" -eq 2 ]; then
+            echo "[ok] AI PR Review passed (${REVIEW_STATUS})."
+            exit 0
+          fi
+          echo "[error] AI PR Review blocked merge (status=${REVIEW_STATUS}, exit=${REVIEW_RC})." >&2
+          exit "${REVIEW_RC}"

@@ -1,8 +1,8 @@
 # dev-review-loop
 
-A cross-agent **Agent Skill** that enforces a disciplined engineering loop so different AI coding tools (Antigravity, Claude Code, Cursor, Codex, OpenCode, Gemini CLI) produce consistent, maintainable code and never turn a repository into spaghetti.
+A cross-agent **Agent Skill** that enforces a disciplined **dual-review engineering loop** (local independent review + automated GitHub Actions PR second-pass review) so different AI coding tools (Antigravity, Claude Code, Cursor, Codex, OpenCode, Gemini CLI) produce consistent, maintainable code and never turn a repository into spaghetti.
 
-一个跨 AI 工具通用的自动化开发与审查 Skill，确保不同 AI 或不同会话接手同一个代码库时，始终遵循统一规范、写出真实有效的测试，防止项目沦为屎山。
+一个跨 AI 工具通用的自动化开发与双重审查 Skill（**本地独立 Review + 提交 PR 后 GitHub Actions 跨模型二审阻断门禁**），确保不同 AI 或不同会话接手同一个代码库时，始终遵循统一规范、写出真实有效的测试，防止项目沦为屎山。
 
 ---
 
@@ -13,13 +13,15 @@ A cross-agent **Agent Skill** that enforces a disciplined engineering loop so di
    └─ Read AGENTS.md + Golden Examples -> short plan before editing
 2. Implement + Inner Verify Loop (实现 + 内循环自动门禁)
    └─ Minimal scoped diff + real tests -> loop until `make verify` / `run-verify.sh` is green
-3. Outer Adversarial Review (独立对抗式审查：代码 + 测试)
-   └─ Fresh read-only subagent / clean context reviews full change set (tracked diff + untracked files)
-   └─ Audits both production code AND test quality (anti-fake-test / mutation check)
-4. Targeted Fix + Circuit Breaker (定点修 Blocker + 熔断机制)
-   └─ Fix Blockers only (ignore Nits), re-verify, cap at max 2 rounds
-5. Handoff Summary (交付摘要)
-   └─ Concise file list, verification output, review summary for quick human `git diff` check
+3. Local Outer Adversarial Review (本地一审：代码 + 测试)
+   └─ `run-review.sh` (external CLI / API) or fresh read-only subagent reviews full change set
+   └─ Audits production code AND test quality (anti-fake-test / mutation check)
+4. Targeted Fix + Circuit Breaker (定点修 Blocker + 最多 2 轮熔断)
+   └─ Fix Blockers only (ignore Nits), re-verify until local LGTM
+5. PR GitHub Actions Second-Pass Review (提交 PR 后 Actions 跨模型二审)
+   └─ `.github/workflows/ai-pr-review.yml` automatically reviews `origin/<base>...HEAD`
+   └─ Prefers custom API Secret (`REVIEW_API_KEY`); falls back to free GitHub Models (`GITHUB_TOKEN`)
+   └─ Posts/updates a single PR comment & fails the check on Blockers until fixed and pushed
 ```
 
 ---
@@ -63,26 +65,44 @@ curl -fsSL https://raw.githubusercontent.com/miku39p/dev-review-loop/main/instal
 
 ## Usage / 使用方式
 
-### 1. Bootstrap a repository once (一次性初始化仓库规范)
+### 1. Bootstrap a repository once (一次性初始化仓库规范 + PR 自动二审)
 Ask any AI tool:
-> "Use `dev-review-loop` to bootstrap `AGENTS.md`, verify command, and review checklist for this repo."
+> "Use `dev-review-loop` to bootstrap `AGENTS.md`, verify command, review checklist, and GitHub Actions PR review for this repo."
 
-Or run the installed helper script directly (adjust path if installed for Claude/Cursor/Antigravity):
+Or run directly:
 ```bash
-bash ~/.agents/skills/dev-review-loop/scripts/init-repo.sh /path/to/your-repo
+bash ~/.agents/skills/dev-review-loop/scripts/init-repo.sh --with-pr-review /path/to/your-repo
 ```
 
-### 2. Run on any feature or bug fix (日常开发一键调用)
-Simply prompt your AI tool:
-> "用 `dev-review-loop` 流程实现 XXX 功能"  
-> or  
-> "Use `dev-review-loop` to fix issue #42."
+### 2. Local Cross-Model Review (本地一审)
+Run directly or let the skill invoke it:
+```bash
+# Auto-detect backend (REVIEW_API_KEY -> installed codex/claude/gemini CLI)
+bash ~/.agents/skills/dev-review-loop/scripts/run-review.sh --fail-on-blocker
+
+# Force another local CLI (e.g., coding in Claude Code, reviewing with Gemini or Codex)
+REVIEW_BACKEND=codex bash ~/.agents/skills/dev-review-loop/scripts/run-review.sh --fail-on-blocker
+```
+
+### 3. GitHub Actions PR Second-Pass Review (PR 二审，零配置可用)
+Once `.github/workflows/ai-pr-review.yml` and `.ai/run-review.sh` are committed to your repo:
+
+- **Zero-config (Free)**: No secrets needed! Automatically uses GitHub Models (`openai/gpt-4.1`) via the built-in `GITHUB_TOKEN` (`models: read`).
+- **Custom API (Optional — e.g. Gemini API / OpenRouter / OpenAI)**:
+  In GitHub **Settings → Secrets and variables → Actions**:
+  - Secret `REVIEW_API_KEY`: your API key (e.g., Gemini API Key from Google AI Pro \$10/mo credits)
+  - Variable `REVIEW_API_BASE`:
+    - Gemini OpenAI-compatible: `https://generativelanguage.googleapis.com/v1beta/openai`
+    - OpenRouter: `https://openrouter.ai/api/v1`
+    - OpenAI: `https://api.openai.com/v1`
+  - Variable `REVIEW_MODEL`: e.g., `gemini-2.5-pro`, `openai/gpt-4.1`, `anthropic/claude-sonnet-4`
+- **Merge-blocking gate**: When Blockers are found, the workflow posts/updates a PR comment and fails the `AI PR Review` check. Once you fix and push, it re-runs and turns green on `LGTM`. (Tip: enable `AI PR Review` and `verify` as required status checks in branch protection.)
 
 ---
 
 ## Development & Self-Verification
 
-This repository dogfoods its own workflow (`AGENTS.md`, `.ai/review-checklist.md`, `Makefile`, and GitHub Actions CI). Run the full gate locally:
+This repository dogfoods its own workflow (`AGENTS.md`, `.ai/review-checklist.md`, `Makefile`, `Verify` CI, and `AI PR Review` CI). Run the full gate locally:
 
 ```bash
 make verify
@@ -98,7 +118,9 @@ dev-review-loop/
 ├── Makefile                                        # Unified `make verify` gate
 ├── install.sh                                      # Cross-tool 1-command installer
 ├── .ai/review-checklist.md                         # Repo review checklist
-├── .github/workflows/verify.yml                    # CI running `make verify`
+├── .github/workflows/
+│   ├── verify.yml                                  # CI running `make verify` (Linux + macOS)
+│   └── ai-pr-review.yml                            # Second-pass cross-model PR review gate
 ├── tests/test_scripts.sh                           # Automated test suite for all scripts
 └── skills/
     └── dev-review-loop/
@@ -106,9 +128,12 @@ dev-review-loop/
         ├── references/
         │   ├── review-checklist.md                 # Adversarial Code + Anti-Fake-Test rubric
         │   └── templates.md                        # AGENTS.md, verify & CI templates
+        ├── templates/
+        │   └── ai-pr-review.yml                    # Reusable PR review workflow template
         └── scripts/
-            ├── init-repo.sh                        # Bootstrap AGENTS.md + .ai/review-checklist.md
-            └── run-verify.sh                       # Auto-detecting unified verify runner
+            ├── init-repo.sh                        # Bootstrap AGENTS.md, checklist & PR workflow
+            ├── run-verify.sh                       # Auto-detecting unified verify runner
+            └── run-review.sh                       # Cross-model local & PR review runner
 ```
 
 ## License

@@ -3,7 +3,8 @@
 ## Architecture & Directory Ownership
 - `skills/dev-review-loop/SKILL.md` — Cross-agent skill entry point and workflow steps.
 - `skills/dev-review-loop/references/` — Reusable checklists and repository templates.
-- `skills/dev-review-loop/scripts/` — Self-contained portable Bash helpers (`init-repo.sh`, `run-verify.sh`).
+- `skills/dev-review-loop/templates/` — Reusable GitHub Actions workflows (e.g. `ai-pr-review.yml`).
+- `skills/dev-review-loop/scripts/` — Self-contained portable Bash helpers (`init-repo.sh`, `run-verify.sh`, `run-review.sh`).
 - `install.sh` — Zero-dependency cross-tool installer (supports local clone and `curl | bash`).
 - `tests/test_scripts.sh` — Isolated end-to-end and edge-case tests for every script.
 
