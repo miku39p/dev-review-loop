@@ -13,6 +13,7 @@
 - Isolated fixture testing & failure-path assertions: `tests/test_scripts.sh`
 
 ## Do NOT
+- Do not write external API, model ID, library, or CLI flag usage from memory; inspect installed source/types, run `--help`, or check current official docs first.
 - Do not skip `--` option terminators on `mkdir`, `rm`, `cp`, `mv`, `cd`, `grep`, or `git clone`.
 - Do not use `rm -rf` on an existing install target before staging a verified replacement.
 - Do not swallow real errors with `|| true` or ignore missing test runners (no false-green passes).

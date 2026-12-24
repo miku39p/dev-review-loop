@@ -185,6 +185,7 @@ else
 - New unit test: \`<replace-with-example-test>\`
 
 ## Do NOT
+- Do not write third-party library, SDK, CLI, or external API calls from memory; read installed source/type definitions, run \`--help\`, or check current official docs first.
 - Do not pass untyped \`any\` / raw \`dict\` across service boundaries; define explicit schemas.
 - Do not suppress lint or type errors (\`@ts-ignore\`, \`# type: ignore\`, \`eslint-disable\`) without an inline justification.
 - Do not delete or weaken existing test assertions, or mock out the core logic under test.

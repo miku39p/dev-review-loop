@@ -23,6 +23,9 @@ AI agents or sessions work on the same repository.
 3. **Audit tests as strictly as code**: Catch fake tests (over-mocked core logic, weakened
    assertions, missing edge cases).
 4. **Circuit breaker**: Fix **Blocker** issues only, and cap review cycles at **2 rounds**.
+5. **Verify third-party APIs & libraries—never code from memory**: Before calling external
+   APIs, model IDs, SDKs, or CLI flags, inspect the installed source/type definitions,
+   run `<cmd> --help`, or look up current official docs.
 
 ---
 
@@ -64,12 +67,16 @@ Follow these 5 steps in order. Do not skip verification or independent review.
    proceed directly.
 
 ### Step 2: Implement + Inner Verification Loop
-1. Implement the smallest clean change matching the Golden Examples. Do not refactor
+1. **Verify third-party usage first**: Before writing calls to any third-party library,
+   SDK, external HTTP API, model ID, or unfamiliar CLI flag, read the installed library's
+   source code / type definitions (`node_modules`, `.venv`, vendor), run `--help`, or check
+   current official documentation—never rely on memory.
+2. Implement the smallest clean change matching the Golden Examples. Do not refactor
    unrelated files.
-2. Add or update unit/integration tests covering the new behavior and edge cases.
+3. Add or update unit/integration tests covering the new behavior and edge cases.
    - For bug fixes, add a test that fails before the fix and passes after.
    - Never delete assertions, weaken assertions, or mock out the core logic under test.
-3. Run the repository's unified verification command (or fallback auto-detector
+4. Run the repository's unified verification command (or fallback auto-detector
    `bash "<skill-dir>/scripts/run-verify.sh" /path/to/repo`):
    - Loop `fix -> verify` until formatter, linter, type-checker, and tests all pass with
      zero errors.
