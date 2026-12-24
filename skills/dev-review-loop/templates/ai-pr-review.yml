@@ -30,6 +30,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           REVIEW_API_BASE: ${{ vars.REVIEW_API_BASE }}
           REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+          REVIEW_REASONING_EFFORT: ${{ vars.REVIEW_REASONING_EFFORT }}
           REVIEW_MAX_DIFF_BYTES: ${{ vars.REVIEW_MAX_DIFF_BYTES }}
           BASE_REF: origin/${{ github.base_ref }}
         run: |
@@ -85,7 +86,7 @@ jobs:
               content = [
                 'Add one of the following repository Secrets under **Settings → Secrets and variables → Actions** to activate automated cross-model PR reviews:',
                 '',
-                '- **`GEMINI_API_KEY`** (works with free Gemini API tier or Google AI Pro $10/mo credits — defaults to `gemini-2.5-pro`)',
+                '- **`GEMINI_API_KEY`** (works with free Gemini API tier or Google AI Pro $10/mo credits — defaults to `gemini-helium`; optionally set `REVIEW_MODEL` to `gemini-4-carbon` or `gemini-3.8-flash`)',
                 '- **`REVIEW_API_KEY`** (+ optional variables `REVIEW_API_BASE` & `REVIEW_MODEL` for OpenRouter, OpenAI, etc.)',
               ].join('\n');
             } else {

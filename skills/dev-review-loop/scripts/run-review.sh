@@ -48,7 +48,8 @@ Environment variables:
   REVIEW_API_BASE          API base URL or full /chat/completions URL
                            (default: https://api.openai.com/v1/chat/completions)
   GEMINI_API_KEY           Google Gemini API key for 'gemini-api' backend (OpenAI-compat endpoint)
-  REVIEW_MODEL             Model identifier (default: gpt-4.1 for api, gemini-2.5-pro for gemini-api)
+  REVIEW_MODEL             Model identifier (default: gpt-4.1 for api, gemini-helium for gemini-api)
+  REVIEW_REASONING_EFFORT  Optional reasoning effort (minimal, low, medium, high, xhigh)
   REVIEW_MAX_DIFF_BYTES    Override default diff byte budget
   REVIEW_FAIL_ON_BLOCKER   Set to 'true' to enable --fail-on-blocker
 EOF
@@ -256,9 +257,17 @@ elif [[ "${RESOLVED_BACKEND}" == "gemini-api" ]]; then
   API_TOKEN="${GEMINI_API_KEY}"
   # Never reuse REVIEW_API_BASE here so GEMINI_API_KEY cannot leak to a third-party provider
   API_URL="${GEMINI_API_URL:-https://generativelanguage.googleapis.com/v1beta/openai/chat/completions}"
-  API_MODEL="${REVIEW_MODEL:-gemini-2.5-pro}"
+  API_MODEL="${REVIEW_MODEL:-gemini-helium}"
 else
   command -v "${RESOLVED_BACKEND}" >/dev/null 2>&1 || die "CLI '${RESOLVED_BACKEND}' is not installed on PATH"
+fi
+
+REASONING_EFFORT="${REVIEW_REASONING_EFFORT:-}"
+if [[ -n "${REASONING_EFFORT}" ]]; then
+  case "${REASONING_EFFORT}" in
+    minimal|low|medium|high|xhigh) ;;
+    *) die "Unsupported REVIEW_REASONING_EFFORT: '${REASONING_EFFORT}'. Expected: minimal, low, medium, high, xhigh" ;;
+  esac
 fi
 
 if [[ -n "${API_TOKEN}" ]] && [[ "${API_TOKEN}" == *$'\n'* || "${API_TOKEN}" == *$'\r'* || "${API_TOKEN}" == *'"'* || "${API_TOKEN}" == *"\\"* ]]; then
@@ -401,28 +410,31 @@ sys_p = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
 usr_p = open(sys.argv[2], "r", encoding="utf-8", errors="replace").read()
 payload = {
     "model": sys.argv[3],
-    "temperature": 0.1,
     "messages": [
         {"role": "system", "content": sys_p},
         {"role": "user", "content": usr_p},
     ],
 }
+if sys.argv[5]:
+    payload["reasoning_effort"] = sys.argv[5]
 with open(sys.argv[4], "w", encoding="utf-8") as f:
     json.dump(payload, f)
-' "${SYSTEM_PROMPT_FILE}" "${USER_PROMPT_FILE}" "${API_MODEL}" "${req_json}"
+' "${SYSTEM_PROMPT_FILE}" "${USER_PROMPT_FILE}" "${API_MODEL}" "${req_json}" "${REASONING_EFFORT}"
   elif command -v node >/dev/null 2>&1; then
     node -e '
 const fs = require("fs");
 const payload = {
   model: process.argv[3],
-  temperature: 0.1,
   messages: [
     { role: "system", content: fs.readFileSync(process.argv[1], "utf8") },
     { role: "user", content: fs.readFileSync(process.argv[2], "utf8") }
   ]
 };
+if (process.argv[5]) {
+  payload.reasoning_effort = process.argv[5];
+}
 fs.writeFileSync(process.argv[4], JSON.stringify(payload));
-' -- "${SYSTEM_PROMPT_FILE}" "${USER_PROMPT_FILE}" "${API_MODEL}" "${req_json}"
+' -- "${SYSTEM_PROMPT_FILE}" "${USER_PROMPT_FILE}" "${API_MODEL}" "${req_json}" "${REASONING_EFFORT}"
   else
     die "Either 'python3' or 'node' is required to serialize JSON for API backend"
   fi

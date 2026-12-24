@@ -88,7 +88,9 @@ REVIEW_BACKEND=codex bash ~/.agents/skills/dev-review-loop/scripts/run-review.sh
 Once `.github/workflows/ai-pr-review.yml` and `.ai/run-review.sh` are committed to your repo, add **one** Secret under GitHub **Settings → Secrets and variables → Actions**:
 
 - **Option A — Gemini API (Recommended if you have Google AI Pro $10/mo credits or free tier)**:
-  - Secret `GEMINI_API_KEY`: your Gemini API key (automatically calls Gemini's OpenAI-compatible endpoint with `gemini-2.5-pro`; override model via Variable `REVIEW_MODEL`).
+  - Secret `GEMINI_API_KEY`: your Gemini API key (calls `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, defaulting to **`gemini-helium`**).
+  - Optional Variable `REVIEW_MODEL`: e.g., `gemini-helium` (default), `gemini-4-carbon` (strongest reasoning), or `gemini-3.8-flash` (fast & free-tier friendly).
+  - Optional Variable `REVIEW_REASONING_EFFORT`: `low`, `medium`, `high` (avoid deprecated `temperature`).
 - **Option B — Any OpenAI-compatible provider (OpenRouter, OpenAI, LiteLLM, etc.)**:
   - Secret `REVIEW_API_KEY`: your API key
   - Variable `REVIEW_API_BASE`: e.g. `https://openrouter.ai/api/v1` or `https://api.openai.com/v1`

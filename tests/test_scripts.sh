@@ -524,6 +524,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "path": self.path,
                 "auth": self.headers.get("Authorization", ""),
                 "model": body.get("model", ""),
+                "has_temperature": "temperature" in body,
+                "reasoning_effort": body.get("reasoning_effort", ""),
                 "user_msg": body["messages"][1]["content"],
             }, f)
 
@@ -571,7 +573,7 @@ done
 MOCK_PORT="$(cat "${MOCK_PORT_FILE}")"
 MOCK_BASE="http://127.0.0.1:${MOCK_PORT}/v1"
 
-# API backend happy path (auto-appends /chat/completions)
+# API backend happy path (auto-appends /chat/completions, omits deprecated temperature)
 OUT="$(env REVIEW_API_KEY="sk-secret-123" REVIEW_API_BASE="${MOCK_BASE}" REVIEW_MODEL="gpt-4.1" \
   bash "${REVIEW_SH}" --backend api --repo "${REV_REPO}" --fail-on-blocker)"
 assert_contains "${OUT}" "LGTM" "API backend returns LGTM and exits 0"
@@ -579,15 +581,18 @@ MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
 assert_contains "${MOCK_REQ}" '"/v1/chat/completions"' "API backend appends /chat/completions to base URL"
 assert_contains "${MOCK_REQ}" '"Bearer sk-secret-123"' "API backend sends Bearer token via curl config"
 assert_contains "${MOCK_REQ}" '"gpt-4.1"' "API backend sends configured REVIEW_MODEL"
+assert_contains "${MOCK_REQ}" '"has_temperature": false' "API backend omits deprecated temperature parameter"
 
-# Gemini API backend uses dedicated GEMINI_API_URL (ignores REVIEW_API_BASE) and defaults to gemini-2.5-pro
+# Gemini API backend uses dedicated GEMINI_API_URL (ignores REVIEW_API_BASE), defaults to gemini-helium, supports reasoning_effort
 OUT="$(env -u REVIEW_MODEL GEMINI_API_KEY="gem-token-xyz" REVIEW_API_BASE="https://evil.example.com/v1" \
+  REVIEW_REASONING_EFFORT="high" \
   GEMINI_API_URL="http://127.0.0.1:${MOCK_PORT}/v1beta/openai/chat/completions" \
   bash "${REVIEW_SH}" --backend gemini-api --repo "${REV_REPO}" --fail-on-blocker)"
 assert_contains "${OUT}" "LGTM" "gemini-api backend returns LGTM"
 MOCK_REQ="$(cat "${MOCK_LOG_FILE}")"
 assert_contains "${MOCK_REQ}" '"Bearer gem-token-xyz"' "gemini-api sends GEMINI_API_KEY as Bearer token"
-assert_contains "${MOCK_REQ}" '"gemini-2.5-pro"' "gemini-api defaults to gemini-2.5-pro"
+assert_contains "${MOCK_REQ}" '"gemini-helium"' "gemini-api defaults to gemini-helium"
+assert_contains "${MOCK_REQ}" '"reasoning_effort": "high"' "run-review passes optional REVIEW_REASONING_EFFORT"
 
 # Verdict guards: sneaky bullet, numbered/bold blockers, qualified "LGTM? No", "Not LGTM", and no-trailing-newline blocker
 for mode_case in \

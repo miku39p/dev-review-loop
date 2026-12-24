@@ -92,7 +92,7 @@ fi
 detect_verify_cmd() {
   local dir="$1"
   local mf=""
-  for mf in GNUmakefile makefile Makefile; do
+  for mf in GNUmakefile Makefile makefile; do
     if [[ -f "${dir}/${mf}" ]] && grep -qE '^verify[[:space:]]*:([^=]|$)' -- "${dir}/${mf}"; then
       echo "make verify"
       return 0
