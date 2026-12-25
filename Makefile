@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-SCRIPTS := install.sh skills/dev-review-loop/scripts/init-repo.sh skills/dev-review-loop/scripts/run-verify.sh tests/test_scripts.sh
+SCRIPTS := install.sh skills/dev-review-loop/scripts/init-repo.sh skills/dev-review-loop/scripts/run-verify.sh skills/dev-review-loop/scripts/run-review.sh tests/test_scripts.sh
 
 .PHONY: verify syntax lint test
 

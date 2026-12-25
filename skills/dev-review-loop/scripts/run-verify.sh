@@ -177,7 +177,7 @@ has_python_tests() {
 }
 
 # 1. Explicit unified verify entry points (highest priority)
-for mf in GNUmakefile makefile Makefile; do
+for mf in GNUmakefile Makefile makefile; do
   if [[ -f "${mf}" ]] && grep -qE '^verify[[:space:]]*:([^=]|$)' -- "${mf}"; then
     command -v make >/dev/null 2>&1 || die "${mf} defines 'verify:', but 'make' is not installed."
     run_cmd make -f "${mf}" verify

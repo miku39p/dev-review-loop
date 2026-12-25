@@ -17,6 +17,11 @@ author or soften findings.
   - Any layer violations (e.g., API route querying DB directly, UI containing business rules)?
   - Any weak typing (`any`, untyped `dict`/`map[string]any`, type-check suppressions like
     `# type: ignore` or `@ts-ignore`) without strong justification?
+- **Third-Party APIs & Libraries (No Guessing From Memory)**:
+  - Are third-party SDK calls, external endpoints, model IDs, parameters, and CLI flags
+    verified against the installed source/types, `--help`, or current official docs?
+  - Flag deprecated, retired, or invented APIs, model strings, flags, or parameters (e.g.,
+    passing deprecated sampling parameters or calling sunset endpoints).
 - **Security & Resource Safety**:
   - Injection risks (SQL, shell/option injection, XSS), missing auth/permission checks,
     hardcoded secrets.

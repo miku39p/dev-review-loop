@@ -23,8 +23,10 @@ Scaffolds AGENTS.md and .ai/review-checklist.md into an existing target director
 (default: current directory).
 
 Options:
-  -f, --force   Overwrite existing AGENTS.md and .ai/review-checklist.md
-  -h, --help    Show this help message
+  -f, --force           Overwrite existing generated files
+      --with-pr-review  Also install .github/workflows/ai-pr-review.yml and .ai/run-review.sh
+                        for automated second-pass GitHub Actions PR reviews
+  -h, --help            Show this help message
 EOF
 }
 
@@ -38,6 +40,7 @@ SKILL_DIR="$(cd -P -- "${SCRIPT_DIR}/.." && pwd -P)"
 TARGET_DIR="."
 TARGET_SET=false
 FORCE=false
+WITH_PR_REVIEW=false
 END_OF_OPTS=false
 
 while [[ $# -gt 0 ]]; do
@@ -45,6 +48,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
       -f|--force)
         FORCE=true
+        shift
+        continue
+        ;;
+      --with-pr-review)
+        WITH_PR_REVIEW=true
         shift
         continue
         ;;
@@ -84,7 +92,7 @@ fi
 detect_verify_cmd() {
   local dir="$1"
   local mf=""
-  for mf in GNUmakefile makefile Makefile; do
+  for mf in GNUmakefile Makefile makefile; do
     if [[ -f "${dir}/${mf}" ]] && grep -qE '^verify[[:space:]]*:([^=]|$)' -- "${dir}/${mf}"; then
       echo "make verify"
       return 0
@@ -177,6 +185,7 @@ else
 - New unit test: \`<replace-with-example-test>\`
 
 ## Do NOT
+- Do not write third-party library, SDK, CLI, or external API calls from memory; read installed source/type definitions, run \`--help\`, or check current official docs first.
 - Do not pass untyped \`any\` / raw \`dict\` across service boundaries; define explicit schemas.
 - Do not suppress lint or type errors (\`@ts-ignore\`, \`# type: ignore\`, \`eslint-disable\`) without an inline justification.
 - Do not delete or weaken existing test assertions, or mock out the core logic under test.
@@ -196,6 +205,29 @@ if [[ -f "${CHECKLIST_FILE}" && "${FORCE}" != "true" ]]; then
 else
   cp -- "${SKILL_DIR}/references/review-checklist.md" "${CHECKLIST_FILE}"
   echo "[ok] Created ${CHECKLIST_FILE}"
+fi
+
+if [[ "${WITH_PR_REVIEW}" == "true" ]]; then
+  WORKFLOW_DIR="${TARGET_DIR}/.github/workflows"
+  WORKFLOW_FILE="${WORKFLOW_DIR}/ai-pr-review.yml"
+  RUNNER_FILE="${TARGET_DIR}/.ai/run-review.sh"
+
+  mkdir -p -- "${WORKFLOW_DIR}"
+
+  if [[ -f "${RUNNER_FILE}" && "${FORCE}" != "true" ]]; then
+    echo "[skip] ${RUNNER_FILE} already exists (use --force to overwrite)"
+  else
+    cp -- "${SKILL_DIR}/scripts/run-review.sh" "${RUNNER_FILE}"
+    chmod -- +x "${RUNNER_FILE}"
+    echo "[ok] Created ${RUNNER_FILE}"
+  fi
+
+  if [[ -f "${WORKFLOW_FILE}" && "${FORCE}" != "true" ]]; then
+    echo "[skip] ${WORKFLOW_FILE} already exists (use --force to overwrite)"
+  else
+    cp -- "${SKILL_DIR}/templates/ai-pr-review.yml" "${WORKFLOW_FILE}"
+    echo "[ok] Created ${WORKFLOW_FILE}"
+  fi
 fi
 
 if [[ "${HAS_VERIFY}" == "false" ]]; then

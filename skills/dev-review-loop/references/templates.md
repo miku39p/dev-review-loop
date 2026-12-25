@@ -22,6 +22,8 @@ same guardrails.
 - New unit test: `<path/to/example_test>`
 
 ## Do NOT
+- Do not write third-party library, SDK, CLI, or external API calls from memory; read
+  installed source/type definitions, run `--help`, or check current official docs first.
 - Do not pass untyped `any` / raw `dict` across service boundaries; define explicit schemas.
 - Do not suppress lint/type errors (`@ts-ignore`, `# type: ignore`, `eslint-disable`) without
   an inline justification.
